@@ -52,13 +52,18 @@ struct KaraokeSettingsView: View {
                 ColorPicker("Set a background color", selection: colorBinding, supportsOpacity: false)
             }
             Text("Opacity Level: \(Int(karaokeTransparency))%")
-            CompactSlider(value: $karaokeTransparency, in: 1...100, step: 5) {
-                Text("Opacity Level:")
-                Spacer()
-                Text("\(Int(karaokeTransparency))%")
-            }
-            .frame(width: 300, height: 24)
-            .padding(.bottom, 20)
+            CompactSlider(value: $karaokeTransparency, in: 1...100, step: 5)
+                .overlay {
+                    HStack {
+                        Text("Opacity Level:")
+                        Spacer()
+                        Text("\(Int(karaokeTransparency))%")
+                    }
+                    .padding(.horizontal, 8)
+                    .allowsHitTesting(false)
+                }
+                .frame(width: 300, height: 24)
+                .padding(.bottom, 20)
             
             Text("Karaoke Font Appearance")
 //                .bold()
