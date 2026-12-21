@@ -39,6 +39,8 @@ enum SpotifyLyricError: Error {
 enum AccessTokenError: Error {
     case badSecret
     case badURL
+    case missingCookie
+    case unauthorized
 }
 struct SecretVersion: Decodable {
     let latestSecretVersion: Int
@@ -67,7 +69,7 @@ class SpotifyLyricProvider: LyricProvider {
     }
     
     @MainActor
-    var secretData: [Int] {
+    var secretData: SecretVersion {
         get async throws {
             guard let url = URL(string: "https://iloveyoulyricfever.github.io/myloveisasecret/mylove.json") else {
                 throw URLError(.badURL)
@@ -78,7 +80,7 @@ class SpotifyLyricProvider: LyricProvider {
 //                throw NSError(domain: "SpotifyLyricProvider", code: 1, userInfo: [NSLocalizedDescriptionKey: "No secret found"])
 //            }
             print("Secret is \(firstSecret)")
-            return firstSecret.message
+            return firstSecret
         }
     }
     
@@ -86,6 +88,12 @@ class SpotifyLyricProvider: LyricProvider {
     func generateAccessToken() async throws {
         // NEW: generate HOTP for Spotify
         // Thanks to Mxlris-LyricsX-Project and latest info
+        let cookie = ViewModel.shared.userDefaultStorage.cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cookie.isEmpty else {
+            accessToken = nil
+            throw AccessTokenError.missingCookie
+        }
+
         if !isAccessTokenAlive {
                 // 1. Fetch server time
                 let serverTimeRequest = URLRequest(url: .init(string: "https://open.spotify.com/api/server-time")!)
@@ -97,7 +105,8 @@ class SpotifyLyricProvider: LyricProvider {
                 let counter = UInt64(currentUnix / 30)
 
                 // 3. Compute HOTP using same secret as TOTPGenerator
-                let secretCipher = try await secretData//[70,60,33,57,92,120,90,33,32,62,62,55,126,93,66,35,108,68]
+                let secret = try await secretData
+                let secretCipher = secret.message //[70,60,33,57,92,120,90,33,32,62,62,55,126,93,66,35,108,68]
                 var processed = [UInt8]()
                 for (i, byte) in secretCipher.enumerated() {
                     processed.append(UInt8(byte ^ (i % 33 + 9)))
@@ -117,28 +126,26 @@ class SpotifyLyricProvider: LyricProvider {
                 // 4. Build URL using new schema (example buildVer/buildDate; update as needed)
                 let buildVer = "web-player_2025-06-10_1749524883369_eef30f4"
                 let buildDate = "2025-06-10"
-                let urlString = "https://open.spotify.com/api/token?reason=init&productType=web-player&totp=\(hotp)&totpServer=\(hotp)&totpVer=5&sTime=\(serverTime)&cTime=\(currentUnix)&buildVer={\"\(buildVer)\"}&buildDate={\"\(buildDate)\"}"
+                let urlString = "https://open.spotify.com/api/token?reason=init&productType=web-player&totp=\(hotp)&totpServer=\(hotp)&totpVer=\(secret.latestSecretVersion)&sTime=\(serverTime)&cTime=\(currentUnix)&buildVer={\"\(buildVer)\"}&buildDate={\"\(buildDate)\"}"
                 guard let url = URL(string: urlString) else {
                     throw AccessTokenError.badURL
                 }
 
                 var request = URLRequest(url: url)
-                request.setValue("sp_dc=\(ViewModel.shared.userDefaultStorage.cookie)", forHTTPHeaderField: "Cookie")
+                request.setValue("sp_dc=\(cookie)", forHTTPHeaderField: "Cookie")
                 let accessTokenData = try await fakeSpotifyUserAgentSession.data(for: request)
                 print(String(decoding: accessTokenData.0, as: UTF8.self))
                 do {
                     accessToken = try JSONDecoder().decode(AccessTokenJSON.self, from: accessTokenData.0)
                     print("ACCESS TOKEN IS SAVED")
                 } catch {
-                    do {
-                        let errorWrap = try JSONDecoder().decode(ErrorWrapper.self, from: accessTokenData.0)
-                        if errorWrap.error.code == 401 {
-                            UserDefaults().set(false, forKey: "hasOnboarded")
-                        }
-                    } catch {
-                        // silently fail
+                    accessToken = nil
+                    if let errorWrap = try? JSONDecoder().decode(ErrorWrapper.self, from: accessTokenData.0) {
+                        print("Spotify access token error \(errorWrap.error.code): \(errorWrap.error.message)")
+                    } else {
+                        print("json error decoding the access token")
                     }
-                    print("json error decoding the access token, therefore bad cookie therefore un-onboard")
+                    throw AccessTokenError.unauthorized
                 }
         }
     }
@@ -168,6 +175,11 @@ class SpotifyLyricProvider: LyricProvider {
     @MainActor
     func fetchNetworkLyrics(trackName: String, trackID: String, currentlyPlayingArtist: String? = nil, currentAlbumName: String? = nil ) async throws -> NetworkFetchReturn {
 //        try? await Task.sleep(for: .seconds(2))
+        let cookie = ViewModel.shared.userDefaultStorage.cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cookie.isEmpty else {
+            return NetworkFetchReturn(lyrics: [], colorData: nil)
+        }
+
         // Local file giveaway
         if trackID.count != 22 {
             throw SpotifyLyricError.isLocalFile
@@ -261,6 +273,10 @@ class SpotifyLyricProvider: LyricProvider {
     #if os(macOS)
     @MainActor
     func searchForTrackForAppleMusic(artist: String, track: String, album: String? = nil) async throws -> AppleMusicHelper? {
+        let cookie = ViewModel.shared.userDefaultStorage.cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cookie.isEmpty else {
+            return nil
+        }
         try await generateAccessToken()
         if let url = URL(string: "https://api-partner.spotify.com/pathfinder/v2/query") {
             var request = URLRequest(url: url)

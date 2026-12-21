@@ -50,28 +50,34 @@ import MediaRemoteAdapter
         musicController.onTrackInfoReceived = { (data: TrackInfo?) in
             print("Track info received")
             Task { @MainActor in
-//                if self.appleMusicUniqueIdentifier == data.payload.uniqueIdentifier {
-//                    print("Apple Music Artwork Workaround: Ignoring artwork for existing song")
-//                    return
-//                } else {
-//                    self.appleMusicUniqueIdentifier = data.payload.uniqueIdentifier
-//                }
+                guard let payload = data?.payload else {
+                    return
+                }
+                let isAppleMusicPayload = payload.bundleIdentifier == "com.apple.Music" || payload.applicationName == "Music"
+                guard isAppleMusicPayload else {
+                    return
+                }
+
+                self.appleMusicPlayer.lastMediaRemotePayload = payload
+
                 guard self.currentPlayer == .appleMusic else {
                     return
                 }
-                guard let artwork = data?.payload.artwork else {
-                    if self.currentlyPlaying == nil {
-                        self.artworkImage = nil
-                    }
+                if let durationMicros = payload.durationMicros, durationMicros > 0, self.duration <= 0 {
+                    self.duration = Int(durationMicros / 1000.0)
+                }
+
+                let activeAppleMusicTitle = self.appleMusicPlayer.trackName ?? self.currentlyPlayingName
+                let matchesCurrentTrack = payload.title == nil || activeAppleMusicTitle == nil || payload.title == activeAppleMusicTitle
+
+                if let artwork = payload.artwork, matchesCurrentTrack {
+                    self.artworkImage = artwork
+                    self.applyAppleMusicArtworkBackground(artwork)
+                } else if self.currentlyPlaying == nil {
+                    self.artworkImage = nil
                     print("Apple Music Artwork Workaround: Ignoring No Artwork")
-                    return
                 }
-                guard data?.payload.applicationName == "Music" else {
-                    return
-                }
-                self.artworkImage = artwork
             }
-            // This will only be called for Apple Music events
         }
         musicController.startListening()
     }
@@ -170,39 +176,47 @@ import MediaRemoteAdapter
     var currentlyPlayingAppleMusicPersistentID: String? = nil
     #endif
     
-    var currentlyPlayingName: String?
+    var currentlyPlayingName: String? {
+        didSet { updateTouchBar() }
+    }
     var currentlyPlayingArtist: String?
     var currentAlbumName: String?
     var currentlyPlayingLyrics: [LyricLine] = []
     var currentlyPlayingLyricsIndex: Int? {
-        didSet {
-            #if os(macOS)
-            TouchBarController.shared.updateLyric(text: currentLyricText)
-            #endif
-        }
+        didSet { updateTouchBar() }
     }
     var isPlaying: Bool = false {
-        didSet {
-            #if os(macOS)
-            TouchBarController.shared.updateLyric(text: currentLyricText)
-            #endif
-        }
+        didSet { updateTouchBar() }
     }
-    var romanizedLyrics: [String] = []
-    var chineseConversionLyrics: [String] = []
-    var translatedLyric: [String] = []
-    var showLyrics = true
+    var romanizedLyrics: [String] = [] {
+        didSet { updateTouchBar() }
+    }
+    var chineseConversionLyrics: [String] = [] {
+        didSet { updateTouchBar() }
+    }
+    var translatedLyric: [String] = [] {
+        didSet { updateTouchBar() }
+    }
+    var showLyrics = true {
+        didSet { updateTouchBar() }
+    }
+
+    private func updateTouchBar() {
+        #if os(macOS)
+        TouchBarController.shared.updateLyric(text: currentLyricText)
+        #endif
+    }
     
     var currentLyricText: String? {
         if userDefaultStorage.hasOnboarded {
-            if isPlaying, showLyrics, let index = currentlyPlayingLyricsIndex {
-                if translationExists {
+            if isPlaying, showLyrics, let index = currentlyPlayingLyricsIndex, index >= 0 {
+                if translationExists, index < translatedLyric.count {
                     return translatedLyric[index]
-                } else if !romanizedLyrics.isEmpty {
+                } else if index < romanizedLyrics.count {
                     return romanizedLyrics[index]
-                } else if !chineseConversionLyrics.isEmpty {
+                } else if index < chineseConversionLyrics.count {
                     return chineseConversionLyrics[index]
-                } else {
+                } else if index < currentlyPlayingLyrics.count {
                     return currentlyPlayingLyrics[index].words
                 }
             } else if let currentlyPlayingName = currentlyPlayingName, let currentlyPlayingArtist = currentlyPlayingArtist {
@@ -268,19 +282,132 @@ import MediaRemoteAdapter
     #endif
     
     #if os(macOS)
+    var activePlayer: PlayerType = .spotify
+
+    var playerSelectionMode: PlayerSelectionMode {
+        get {
+            PlayerSelectionMode(rawValue: userDefaultStorage.playerSelectionMode) ?? .auto
+        }
+        set {
+            userDefaultStorage.playerSelectionMode = newValue.rawValue
+        }
+    }
+
     var currentPlayer: PlayerType {
         get {
-            if self.userDefaultStorage.spotifyOrAppleMusic {
-                return .appleMusic
-            } else {
-                return .spotify
+            switch playerSelectionMode {
+                case .auto:
+                    return activePlayer
+                case .spotify:
+                    return .spotify
+                case .appleMusic:
+                    return .appleMusic
             }
         } set {
-            if newValue == .appleMusic {
-                self.userDefaultStorage.spotifyOrAppleMusic = true
-            } else {
-                self.userDefaultStorage.spotifyOrAppleMusic = false
+            activePlayer = newValue
+            userDefaultStorage.spotifyOrAppleMusic = (newValue == .appleMusic)
+            switch newValue {
+                case .spotify:
+                    if playerSelectionMode == .appleMusic {
+                        playerSelectionMode = .spotify
+                    }
+                case .appleMusic:
+                    if playerSelectionMode == .spotify {
+                        playerSelectionMode = .appleMusic
+                    }
             }
+        }
+    }
+
+    private func detectPreferredAutoPlayer() -> PlayerType {
+        if appleMusicPlayer.isRunning && appleMusicPlayer.isPlaying {
+            return .appleMusic
+        } else if spotifyPlayer.isRunning && spotifyPlayer.isPlaying {
+            return .spotify
+        } else if appleMusicPlayer.isRunning && appleMusicPlayer.isAuthorized && !(spotifyPlayer.isRunning && spotifyPlayer.isAuthorized) {
+            return .appleMusic
+        } else if spotifyPlayer.isRunning && spotifyPlayer.isAuthorized && !(appleMusicPlayer.isRunning && appleMusicPlayer.isAuthorized) {
+            return .spotify
+        } else {
+            return userDefaultStorage.spotifyOrAppleMusic ? .appleMusic : .spotify
+        }
+    }
+
+    func switchActivePlayerIfAllowed(to target: PlayerType, isIncomingPlaying: Bool) -> Bool {
+        switch playerSelectionMode {
+            case .spotify:
+                return target == .spotify
+            case .appleMusic:
+                return target == .appleMusic
+            case .auto:
+                if activePlayer == target {
+                    return true
+                }
+                let shouldSwitch = isIncomingPlaying || !currentPlayerInstance.isRunning || !currentPlayerInstance.isPlaying
+                guard shouldSwitch else {
+                    return false
+                }
+                print("Auto-switching active player from \(activePlayer) to \(target)")
+                resetTrackStateForPlayerSwitch()
+                activePlayer = target
+                userDefaultStorage.spotifyOrAppleMusic = (target == .appleMusic)
+                return true
+        }
+    }
+
+    private func clearPlaybackMetadataAndLyrics() {
+        currentlyPlayingAppleMusicPersistentID = nil
+        currentlyPlaying = nil
+        currentlyPlayingName = nil
+        currentlyPlayingArtist = nil
+        currentAlbumName = nil
+        currentlyPlayingLyricsIndex = nil
+        currentlyPlayingLyrics = []
+        translatedLyric = []
+        romanizedLyrics = []
+        chineseConversionLyrics = []
+        artworkImage = nil
+        currentBackground = nil
+        lyricsIsEmptyPostLoad = true
+        duration = 0
+        currentTime = CurrentTimeWithStoredDate(currentTime: 0)
+    }
+
+    func resetTrackStateForPlayerSwitch() {
+        currentFetchTask?.cancel()
+        currentLyricsUpdaterTask?.cancel()
+        currentLyricsDriftFix?.cancel()
+        currentAppleMusicFetchTask?.cancel()
+        isFetching = false
+        isPlaying = false
+        isStopped = false
+        clearPlaybackMetadataAndLyrics()
+    }
+
+    func handlePlayerModeChange() {
+        let resolvedTarget: PlayerType
+        switch playerSelectionMode {
+            case .spotify:
+                resolvedTarget = .spotify
+            case .appleMusic:
+                resolvedTarget = .appleMusic
+            case .auto:
+                resolvedTarget = detectPreferredAutoPlayer()
+        }
+
+        let currentTrackMismatch = currentPlayerInstance.isRunning && (currentlyPlayingName != currentPlayerInstance.trackName)
+        if activePlayer != resolvedTarget || currentTrackMismatch {
+            resetTrackStateForPlayerSwitch()
+        }
+        activePlayer = resolvedTarget
+        userDefaultStorage.spotifyOrAppleMusic = (resolvedTarget == .appleMusic)
+
+        guard userDefaultStorage.hasOnboarded else { return }
+        if isPlayerRunning {
+            isPlaying = currentPlayerInstance.isPlaying
+            setCurrentProperties()
+        } else {
+            isPlaying = false
         }
     }
     #else
@@ -339,34 +466,7 @@ import MediaRemoteAdapter
         }
         #if os(macOS)
         migrateTimestampsIfNeeded(context: coreDataContainer.viewContext)
-        
-        
-        // Check if user must urgently update (overrides menubar)
-        Task {
-            mustUpdateUrgent = await updaterService.urgentUpdateExists
-        }
-        
-        // onAppear()
-        print("on appear running")
-        if userDefaultStorage.latestUpdateWindowShown < 23 {
-            return
-        }
-        #endif
-        if userDefaultStorage.cookie.count == 0 {
-            print("Setting hasOnboarded to false due to empty cookie")
-            userDefaultStorage.hasOnboarded = false
-            return
-        }
-        guard userDefaultStorage.hasOnboarded else {
-            return
-        }
-        guard isPlayerRunning else {
-            return
-        }
-        print("Application just started. lets check whats playing")
-        
-        isPlaying = currentPlayerInstance.isPlaying
-        userDefaultStorage.hasOnboarded = currentPlayerInstance.isAuthorized
+
         KeyboardShortcuts.onKeyUp(for: .init("karaoke")) { [self] in
             userDefaultStorage.karaoke.toggle()
         }
@@ -381,6 +481,51 @@ import MediaRemoteAdapter
         }
         KeyboardShortcuts.onKeyUp(for: .init("fullscreen")) { [self] in
             displayFullscreen.toggle()
+        }
+
+        switch playerSelectionMode {
+            case .spotify:
+                activePlayer = .spotify
+            case .appleMusic:
+                activePlayer = .appleMusic
+            case .auto:
+                activePlayer = detectPreferredAutoPlayer()
+        }
+        userDefaultStorage.spotifyOrAppleMusic = (activePlayer == .appleMusic)
+        
+        // Check if user must urgently update (overrides menubar)
+        Task {
+            mustUpdateUrgent = await updaterService.urgentUpdateExists
+        }
+        
+        // onAppear()
+        print("on appear running")
+        if userDefaultStorage.latestUpdateWindowShown < 23 {
+            return
+        }
+        #endif
+        guard userDefaultStorage.hasOnboarded else {
+            return
+        }
+        guard isPlayerRunning else {
+            return
+        }
+        print("Application just started. lets check whats playing")
+        
+        isPlaying = currentPlayerInstance.isPlaying
+        if !currentPlayerInstance.isAuthorized {
+            #if os(macOS)
+            if playerSelectionMode == .auto {
+                let alternatePlayer: Player = (currentPlayer == .appleMusic) ? spotifyPlayer : appleMusicPlayer
+                if !(alternatePlayer.isRunning && alternatePlayer.isAuthorized) {
+                    userDefaultStorage.hasOnboarded = false
+                }
+            } else {
+                userDefaultStorage.hasOnboarded = false
+            }
+            #else
+            userDefaultStorage.hasOnboarded = false
+            #endif
         }
         guard userDefaultStorage.hasOnboarded else {
             return
@@ -419,12 +564,38 @@ import MediaRemoteAdapter
     
     #if os(macOS)
     func refreshLyrics() async throws {
-        // todo: romanize
         if currentPlayer == .appleMusic {
-            print("Refresh Lyrics: Calling Apple Music Network fetch")
-            try await appleMusicNetworkFetch()
+            print("Refresh Lyrics: Checking Apple Music track ID")
+            if currentlyPlayingAppleMusicPersistentID == nil, let trackName = currentlyPlayingName, !trackName.isEmpty {
+                currentlyPlayingAppleMusicPersistentID = appleMusicPlayer.resolvedTrackKey(
+                    name: trackName,
+                    artist: currentlyPlayingArtist,
+                    album: currentAlbumName,
+                    notificationPersistentID: nil
+                )
+            }
+            if currentlyPlaying == nil {
+                await appleMusicStarter()
+                return
+            }
+            if let currentID = currentlyPlaying, currentID.count != 22,
+               !userDefaultStorage.cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let artist = currentlyPlayingArtist, let name = currentlyPlayingName,
+               let spotifyResult = try? await spotifyLyricProvider.searchForTrackForAppleMusic(artist: artist, track: name) {
+                self.currentlyPlayingName = spotifyResult.SpotifyName
+                self.currentlyPlayingArtist = spotifyResult.SpotifyArtist
+                self.currentAlbumName = spotifyResult.SpotifyAlbum
+                if let persistentID = currentlyPlayingAppleMusicPersistentID, !appleMusicPlayer.isSyntheticTrackKey(persistentID) {
+                    let mapping = PersistentIDToSpotify(context: coreDataContainer.viewContext)
+                    mapping.persistentID = persistentID
+                    mapping.spotifyID = spotifyResult.SpotifyID
+                    saveCoreData()
+                }
+                self.currentlyPlaying = spotifyResult.SpotifyID
+                return
+            }
         }
-        guard let currentlyPlaying, let currentlyPlayingName, let currentDuration = currentPlayerInstance.durationAsTimeInterval else {
+        guard let currentlyPlaying, let currentlyPlayingName else {
             return
         }
         print("Calling refresh lyrics")
@@ -436,23 +607,21 @@ import MediaRemoteAdapter
             currentlyPlayingLyricsIndex = nil
         }
         setNewLyricsColorTranslationRomanizationAndStartUpdater(with: finalLyrics)
-//        currentlyPlayingLyrics = finalLyrics
-//        setBackgroundColor()
-//        romanizeDidChange()
-//        reloadTranslationConfigIfTranslating()
-//        lyricsIsEmptyPostLoad = currentlyPlayingLyrics.isEmpty
-//        print("HELLOO")
-//        if isPlaying, !currentlyPlayingLyrics.isEmpty, showLyrics, userDefaultStorage.hasOnboarded {
-//            startLyricUpdater()
-//        }
-        // we call this in self.fetch
-//        callColorDataServiceOnLyricColorOrArtwork(colorData: finalLyrics.colorData)
+    }
+
+    func applyAppleMusicArtworkBackground(_ image: NSImage) {
+        let colorInt = image.findWhiteTextLegibleMostSaturatedDominantColor()
+        self.currentBackground = intToRGB(colorInt)
+        if let currentlyPlaying {
+            ColorDataService.saveColorToCoreData(trackID: currentlyPlaying, songColor: colorInt)
+        }
     }
     
     func callColorDataServiceOnLyricColorOrArtwork(colorData: Int32?) {
         if currentPlayer == .appleMusic {
             if let currentlyPlaying, let backgroundColor = artworkImage?.findWhiteTextLegibleMostSaturatedDominantColor() {
                 ColorDataService.saveColorToCoreData(trackID: currentlyPlaying, songColor: backgroundColor)
+                self.currentBackground = intToRGB(backgroundColor)
                 print("ViewModel Refresh Lyrics: New color \(backgroundColor) saved for track \(currentlyPlaying)")
             }
         } else {
@@ -635,52 +804,103 @@ import MediaRemoteAdapter
     }
     
     func appleMusicPlaybackDidChange(_ notification: Notification) {
-        guard currentPlayer == .appleMusic else {
+        let state = notification.userInfo?["Player State"] as? String
+        let isIncomingPlaying = (state == "Playing")
+        guard switchActivePlayerIfAllowed(to: .appleMusic, isIncomingPlaying: isIncomingPlaying) else {
             return
         }
-        if notification.userInfo?["Player State"] as? String == "Playing" {
-            print("is playing")
-            isPlaying = true
-        } else {
-            print("paused. timer canceled")
+
+        if state == "Stopped" {
+            currentAppleMusicFetchTask?.cancel()
+            currentFetchTask?.cancel()
+            stopLyricUpdater()
             isPlaying = false
-            // manually cancels the lyric-updater task bc media is paused
-        }
-        let currentlyPlayingName = (notification.userInfo?["Name"] as? String)
-        guard let currentlyPlayingName else {
-            self.currentlyPlayingName = nil
-            currentlyPlayingArtist = nil
-            currentAlbumName = nil
+            isStopped = true
+            isFetching = false
+            clearPlaybackMetadataAndLyrics()
+            appleMusicPlayer.cachedDurationMS = nil
+            appleMusicPlayer.lastMediaRemotePayload = nil
             return
         }
-        if currentlyPlayingName == "" {
-            self.currentlyPlayingName = nil
-            currentlyPlayingArtist = nil
-            currentAlbumName = nil
-        } else {
-            self.currentlyPlayingName = currentlyPlayingName
-            currentlyPlayingArtist = (notification.userInfo?["Artist"] as? String)
-            currentAlbumName = (notification.userInfo?["Album"] as? String)
-            if let duration = currentPlayerInstance.duration {
-                self.duration = duration
+
+        isStopped = false
+
+        let rawName = (notification.userInfo?["Name"] as? String) ?? appleMusicPlayer.trackName
+        guard let trackName = rawName, !trackName.isEmpty else {
+            stopLyricUpdater()
+            isPlaying = false
+            clearPlaybackMetadataAndLyrics()
+            return
+        }
+
+        let artist = (notification.userInfo?["Artist"] as? String) ?? appleMusicPlayer.artistName
+        let album = (notification.userInfo?["Album"] as? String) ?? appleMusicPlayer.albumName
+
+        if let totalTimeMS = (notification.userInfo?["Total Time"] as? NSNumber)?.intValue, totalTimeMS > 0 {
+            appleMusicPlayer.cachedDurationMS = totalTimeMS
+            self.duration = totalTimeMS
+        } else if let duration = currentPlayerInstance.duration, duration > 0 {
+            self.duration = duration
+        }
+
+        let trackKey = appleMusicPlayer.resolvedTrackKey(
+            name: trackName,
+            artist: artist,
+            album: album,
+            notificationPersistentID: notification.userInfo?["PersistentID"]
+        )
+
+        let isSameTrack = (trackKey == currentlyPlayingAppleMusicPersistentID)
+        let wasPlaying = isPlaying
+
+        if !isSameTrack {
+            if appleMusicPlayer.lastMediaRemotePayload?.title != trackName {
+                appleMusicPlayer.lastMediaRemotePayload = nil
+                self.artworkImage = nil
+                self.currentBackground = nil
             }
-            print("REOPEN: currentlyPlayingName is \(currentlyPlayingName)")
-            currentlyPlayingAppleMusicPersistentID = appleMusicPlayer.persistentID
+            self.currentlyPlayingName = trackName
+            self.currentlyPlayingArtist = artist
+            self.currentAlbumName = album
+        } else if self.currentlyPlayingName == nil {
+            self.currentlyPlayingName = trackName
+            self.currentlyPlayingArtist = artist
+            self.currentAlbumName = album
+        }
+
+        if isIncomingPlaying {
+            print("Apple Music is playing")
+            isPlaying = true
+            if isSameTrack && wasPlaying && !currentlyPlayingLyrics.isEmpty && showLyrics && userDefaultStorage.hasOnboarded {
+                currentlyPlayingLyricsIndex = nil
+                startLyricUpdater()
+            }
+        } else {
+            print("Apple Music paused. timer canceled")
+            isPlaying = false
+        }
+
+        if !isSameTrack {
+            print("REOPEN: Apple Music trackKey is \(trackKey) for \(trackName)")
+            currentlyPlayingAppleMusicPersistentID = trackKey
         }
     }
     
     func spotifyPlaybackDidChange(_ notification: Notification) {
-        guard currentPlayer == .spotify else {
+        let state = notification.userInfo?["Player State"] as? String
+        let isIncomingPlaying = (state == "Playing")
+        guard switchActivePlayerIfAllowed(to: .spotify, isIncomingPlaying: isIncomingPlaying) else {
             return
         }
-        if notification.userInfo?["Player State"] as? String == "Stopped" {
+        if state == "Stopped" {
             currentLyricsDriftFix?.cancel()
             isPlaying = false
             isStopped = true
             return
         }
         isStopped = false
-        if notification.userInfo?["Player State"] as? String == "Playing" {
+        let wasPlaying = isPlaying
+        if isIncomingPlaying {
             print("is playing")
             isPlaying = true
         } else {
@@ -689,18 +909,28 @@ import MediaRemoteAdapter
             // manually cancels the lyric-updater task bc media is paused
         }
         print(notification.userInfo?["Track ID"] as? String)
-        let currentlyPlaying = (notification.userInfo?["Track ID"] as? String)?.spotifyProcessedUrl()
-        let currentlyPlayingName = (notification.userInfo?["Name"] as? String)
-        if currentlyPlaying != "", currentlyPlayingName != "", let duration = currentPlayerInstance.duration {
-            self.currentlyPlaying = currentlyPlaying
-            self.currentlyPlayingName = currentlyPlayingName
+        let incomingTrackID = (notification.userInfo?["Track ID"] as? String)?.spotifyProcessedUrl()
+        let incomingName = (notification.userInfo?["Name"] as? String)
+        if let incomingTrackID, !incomingTrackID.isEmpty, let incomingName, !incomingName.isEmpty, let duration = currentPlayerInstance.duration {
+            let isSameTrack = (incomingTrackID == self.currentlyPlaying)
+            self.currentlyPlaying = incomingTrackID
+            self.currentlyPlayingName = incomingName
             self.currentlyPlayingArtist = spotifyPlayer.artistName
             self.currentAlbumName = spotifyPlayer.albumName
             self.duration = duration
+            if isSameTrack && isIncomingPlaying && wasPlaying && !currentlyPlayingLyrics.isEmpty && showLyrics && userDefaultStorage.hasOnboarded {
+                currentlyPlayingLyricsIndex = nil
+                startLyricUpdater()
+            }
         }
     }
     
     func onAppear(_ openWindow: OpenWindowAction) {
+        if playerSelectionMode == .auto {
+            activePlayer = detectPreferredAutoPlayer()
+            userDefaultStorage.spotifyOrAppleMusic = (activePlayer == .appleMusic)
+            isPlaying = currentPlayerInstance.isPlaying
+        }
         setCurrentProperties()
     }
     
@@ -713,37 +943,47 @@ import MediaRemoteAdapter
         
         if userDefaultStorage.hasOnboarded, let currentlyPlaying = currentlyPlaying, let currentlyPlayingName = currentlyPlayingName, let lyrics = await fetch(for: currentlyPlaying, currentlyPlayingName) {
             setNewLyricsColorTranslationRomanizationAndStartUpdater(with: lyrics)
-//            currentlyPlayingLyrics = lyrics
-//            setBackgroundColor()
-//            romanizeDidChange()
-//            reloadTranslationConfigIfTranslating()
-//            lyricsIsEmptyPostLoad = lyrics.isEmpty
-//            if isPlaying, !currentlyPlayingLyrics.isEmpty, showLyrics, userDefaultStorage.hasOnboarded {
-//                print("STARTING UPDATER")
-//                startLyricUpdater()
-//            }
         }
     }
     
     private func setCurrentProperties() {
         switch currentPlayer {
             case .appleMusic:
-                if let currentTrackName = appleMusicPlayer.trackName, let currentArtistName = appleMusicPlayer.artistName, let duration = appleMusicPlayer.duration, let currentAlbumName = appleMusicPlayer.albumName {
-                    // Don't set currentlyPlaying here: the persistentID change triggers the appleMusicFetch which will set spotify's currentlyPlaying
-                    if currentTrackName == "" {
-                        currentlyPlayingName = nil
-                        currentlyPlayingArtist = nil
-                        self.currentAlbumName = nil
-                    } else {
-                        currentlyPlayingName = currentTrackName
-                        currentlyPlayingArtist = currentArtistName
-                        self.duration = duration
-                        self.currentAlbumName = currentAlbumName
-                    }
+                guard appleMusicPlayer.isRunning else {
+                    return
+                }
+                if let currentTrackName = appleMusicPlayer.trackName, !currentTrackName.isEmpty {
+                    let artist = appleMusicPlayer.artistName
+                    let album = appleMusicPlayer.albumName
+                    currentlyPlayingName = currentTrackName
+                    currentlyPlayingArtist = artist
+                    self.currentAlbumName = album
+                    self.duration = appleMusicPlayer.duration ?? 0
+                    self.currentTime = CurrentTimeWithStoredDate(currentTime: 0)
                     print("ON APPEAR HAS UPDATED APPLE MUSIC SONG ID")
-                    currentlyPlayingAppleMusicPersistentID = appleMusicPlayer.persistentID
+                    let trackKey = appleMusicPlayer.resolvedTrackKey(
+                        name: currentTrackName,
+                        artist: artist,
+                        album: album,
+                        notificationPersistentID: nil
+                    )
+                    if currentlyPlayingAppleMusicPersistentID == trackKey {
+                        Task {
+                            await self.appleMusicStarter()
+                        }
+                    } else {
+                        currentlyPlayingAppleMusicPersistentID = trackKey
+                    }
+                } else {
+                    currentlyPlayingName = nil
+                    currentlyPlayingArtist = nil
+                    self.currentAlbumName = nil
+                    currentlyPlayingAppleMusicPersistentID = nil
                 }
             case .spotify:
+                guard spotifyPlayer.isRunning else {
+                    return
+                }
                 if let currentTrack = spotifyPlayer.trackID, let currentTrackName = spotifyPlayer.trackName, let currentArtistName =  spotifyPlayer.artistName, currentTrack != "", currentTrackName != "", let duration = spotifyPlayer.duration, let currentAlbumName = spotifyPlayer.albumName {
                     currentlyPlaying = currentTrack
                     currentlyPlayingName = currentTrackName
@@ -975,11 +1215,8 @@ import MediaRemoteAdapter
                 throw FetchError.staleTrack
             }
             
-            guard let duration = currentPlayerInstance.duration else {
-                print("FetchLyrics: Couldn't access current player duration. Giving up on netwokr fetch")
-                return []
-            }
-            networkLyrics = networkLyrics.processed(withSongName: trackName, duration: duration)
+            let effectiveDuration = currentPlayerInstance.duration ?? self.duration
+            networkLyrics = networkLyrics.processed(withSongName: trackName, duration: effectiveDuration)
             
             // verify non-stale trackID
             if initiatingTrackID == self.currentlyPlaying {
@@ -1118,6 +1355,12 @@ import MediaRemoteAdapter
     }
     
     func didOnboard() {
+        #if os(macOS)
+        if playerSelectionMode == .auto {
+            activePlayer = detectPreferredAutoPlayer()
+            userDefaultStorage.spotifyOrAppleMusic = (activePlayer == .appleMusic)
+        }
+        #endif
         guard isPlayerRunning else {
             isPlaying = false
             currentlyPlaying = nil
@@ -1151,81 +1394,133 @@ extension ViewModel {
         do {
             return try await newFetchTask.value
         } catch {
-            print("error \(error)")
+            if !(error is CancellationError) {
+                print("error \(error)")
+            }
             return
         }
     }
     
     func appleMusicFetch() async throws {
+        guard let initiatingPersistentID = currentlyPlayingAppleMusicPersistentID,
+              let initiatingName = currentlyPlayingName, !initiatingName.isEmpty else {
+            isFetching = false
+            return
+        }
+        let initiatingArtist = currentlyPlayingArtist
+        let initiatingAlbum = currentAlbumName
+
         // check coredata for apple music persistent id -> spotify id mapping
-        if let coreDataSpotifyID = fetchSpotifyIDFromPersistentIDCoreData() {
-            if !Task.isCancelled {
-                print("Apple Music CoreData Fetch: setting currentlyPlaying to \(coreDataSpotifyID)")
-                self.currentlyPlaying = coreDataSpotifyID
+        if !appleMusicPlayer.isSyntheticTrackKey(initiatingPersistentID),
+           let coreDataSpotifyID = fetchSpotifyIDFromPersistentIDCoreData(for: initiatingPersistentID),
+           coreDataSpotifyID.count == 22 {
+            try Task.checkCancellation()
+            guard initiatingPersistentID == self.currentlyPlayingAppleMusicPersistentID else {
+                isFetching = false
                 return
             }
+            print("Apple Music CoreData Fetch: setting currentlyPlaying to \(coreDataSpotifyID)")
+            await assignResolvedAppleMusicTrackID(coreDataSpotifyID)
+            return
         }
         print("Apple Music Fetch: No CoreData val. Fetching from network")
-        try await appleMusicNetworkFetch()
+        try await appleMusicNetworkFetch(
+            persistentID: initiatingPersistentID,
+            trackName: initiatingName,
+            artistName: initiatingArtist,
+            albumName: initiatingAlbum
+        )
+    }
+
+    private func assignResolvedAppleMusicTrackID(_ resolvedID: String) async {
+        if self.currentlyPlaying == resolvedID {
+            await onCurrentlyPlayingIDChange()
+        } else {
+            self.currentlyPlaying = resolvedID
+        }
     }
     
-    func appleMusicNetworkFetch() async throws {
+    func appleMusicNetworkFetch(
+        persistentID: String? = nil,
+        trackName: String? = nil,
+        artistName: String? = nil,
+        albumName: String? = nil
+    ) async throws {
+        let initiatingPersistentID = persistentID ?? currentlyPlayingAppleMusicPersistentID
+        let initiatingName = trackName ?? currentlyPlayingName
+        let initiatingArtist = artistName ?? currentlyPlayingArtist
+
+        guard let initiatingPersistentID, let initiatingName, !initiatingName.isEmpty else {
+            isFetching = false
+            lyricsIsEmptyPostLoad = true
+            return
+        }
+
         isFetching = true
-//        do {
-//            print("Apple Music Network Fetch: 3 second sleep")
-//            try await Task.sleep(for: .seconds(3))
-//        } catch {
-//            print("Apple Music Network Fetch cancelled during the 3 seconds of sleep")
-//        }
         print("Apple Music Network Fetch: isFetching set to true")
-        // coredata didn't get us anything
-//        try await spotifyLyricProvider.generateAccessToken()
-        
-        // Task cancelled means we're working with old song data, so dont update Spotify ID with old song's ID
-        
-        // search for equivalent spotify song
-        if let spotifyResult = try await musicToSpotifyHelper() {
+
+        var spotifyMatch: AppleMusicHelper?
+        if !userDefaultStorage.cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            do {
+                spotifyMatch = try await musicToSpotifyHelper(artist: initiatingArtist, track: initiatingName)
+            } catch is CancellationError {
+                isFetching = false
+                throw CancellationError()
+            } catch {
+                print("Apple Music Spotify lookup failed, falling back to alternativeID: \(error)")
+            }
+        }
+
+        do {
+            try Task.checkCancellation()
+        } catch {
+            isFetching = false
+            throw error
+        }
+
+        guard initiatingPersistentID == self.currentlyPlayingAppleMusicPersistentID else {
+            isFetching = false
+            return
+        }
+
+        let resolvedID: String
+        if let spotifyResult = spotifyMatch, spotifyResult.SpotifyID.count == 22 {
             self.currentlyPlayingName = spotifyResult.SpotifyName
             self.currentlyPlayingArtist = spotifyResult.SpotifyArtist
             self.currentAlbumName = spotifyResult.SpotifyAlbum
-            self.currentlyPlaying = spotifyResult.SpotifyID
-        } else {
-            if let alternativeID = appleMusicPlayer.alternativeID, alternativeID != "" {
-                try Task.checkCancellation()
-                self.currentlyPlaying = alternativeID
-            } else {
-                lyricsIsEmptyPostLoad = true
+            resolvedID = spotifyResult.SpotifyID
+
+            if !appleMusicPlayer.isSyntheticTrackKey(initiatingPersistentID) {
+                print("Apple Music Network Fetch: Saving persistent id \(initiatingPersistentID) and spotify ID \(resolvedID)")
+                let newPersistentIDToSpotifyIDMapping = PersistentIDToSpotify(context: coreDataContainer.viewContext)
+                newPersistentIDToSpotifyIDMapping.persistentID = initiatingPersistentID
+                newPersistentIDToSpotifyIDMapping.spotifyID = resolvedID
+                saveCoreData()
             }
+        } else {
+            resolvedID = appleMusicPlayer.makeAlternativeID(artist: initiatingArtist, name: initiatingName)
         }
-        
-        
-        if let currentlyPlayingAppleMusicPersistentID, let currentlyPlaying {
-            print("Apple Music Network Fetch: Saving persistent id \(currentlyPlayingAppleMusicPersistentID) and spotify ID \(currentlyPlaying)")
-            // save the mapping into coredata persistentIDToSpotify
-            let newPersistentIDToSpotifyIDMapping = PersistentIDToSpotify(context: coreDataContainer.viewContext)
-            newPersistentIDToSpotifyIDMapping.persistentID = currentlyPlayingAppleMusicPersistentID
-            newPersistentIDToSpotifyIDMapping.spotifyID = currentlyPlaying
-            saveCoreData()
-        }
+
+        await assignResolvedAppleMusicTrackID(resolvedID)
     }
     
-    func fetchSpotifyIDFromPersistentIDCoreData() -> String? {
+    func fetchSpotifyIDFromPersistentIDCoreData(for persistentID: String? = nil) -> String? {
         let fetchRequest: NSFetchRequest<PersistentIDToSpotify> = PersistentIDToSpotify.fetchRequest()
-        guard let currentlyPlayingAppleMusicPersistentID else {
+        guard let targetPersistentID = persistentID ?? currentlyPlayingAppleMusicPersistentID else {
             print("No persistent ID available. it's nil! should have never happened")
             return nil
         }
-        fetchRequest.predicate = NSPredicate(format: "persistentID == %@", currentlyPlayingAppleMusicPersistentID) // Replace persistentID with the desired value
+        fetchRequest.predicate = NSPredicate(format: "persistentID == %@", targetPersistentID) // Replace persistentID with the desired value
 
         do {
             let results = try coreDataContainer.viewContext.fetch(fetchRequest)
             if let persistentIDToSpotify = results.first {
                 // Found the persistentIDToSpotify object with the matching persistentID
-                print("Apple Music CoreData Fetch: Found SpotifyID \(persistentIDToSpotify.spotifyID) for \(persistentIDToSpotify.persistentID)")
+                print("Apple Music CoreData Fetch: Found SpotifyID \(String(describing: persistentIDToSpotify.spotifyID)) for \(String(describing: persistentIDToSpotify.persistentID))")
                 return persistentIDToSpotify.spotifyID
             } else {
                 // No SongObject found with the given trackID
-                print("No spotifyID found with the provided persistentID. \(currentlyPlayingAppleMusicPersistentID)")
+                print("No spotifyID found with the provided persistentID. \(targetPersistentID)")
             }
         } catch {
             print("Error fetching persistentIDToSpotify:", error)
@@ -1233,13 +1528,15 @@ extension ViewModel {
         return nil
     }
     
-    private func musicToSpotifyHelper() async throws -> AppleMusicHelper? {
+    private func musicToSpotifyHelper(artist: String? = nil, track: String? = nil) async throws -> AppleMusicHelper? {
         // Manually search song name, artist name
-        guard let currentlyPlayingArtist, let currentlyPlayingName else {
+        let resolvedArtist = artist ?? currentlyPlayingArtist
+        let resolvedTrack = track ?? currentlyPlayingName
+        guard let resolvedArtist, let resolvedTrack else {
             print("\(#function) currentlyPlayingName or currentlyPlayingArtist missing")
             return nil
         }
-        return try await spotifyLyricProvider.searchForTrackForAppleMusic(artist: currentlyPlayingArtist, track: currentlyPlayingName)
+        return try await spotifyLyricProvider.searchForTrackForAppleMusic(artist: resolvedArtist, track: resolvedTrack)
     }
 }
 #endif

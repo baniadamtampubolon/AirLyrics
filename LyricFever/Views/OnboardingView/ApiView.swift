@@ -19,7 +19,10 @@ struct ApiView: View {
     @State var loggedIn = false
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            StepView(title: "Please log into Spotify", description: "I download lyrics from Spotify (and use LRCLIB and NetEase as backups)")
+            StepView(
+                title: "Optional: Log into Spotify",
+                description: "Spotify login unlocks Spotify lyrics; LRCLIB & NetEase work without login (great for Apple Music)"
+            )
             
             Picker("", selection: $loginMethod) {
                 Text("Spotify Login").tag(true)
@@ -98,6 +101,12 @@ struct ApiView: View {
                         .scaleEffect(0.5)
                         .frame(height: 20)
                 }
+                Button("Skip (Use LRCLIB & NetEase)") {
+                    errorMessage = nil
+                    ViewModel.shared.userDefaultStorage.hasOnboarded = true
+                    isShowingDetailView = true
+                }
+                .disabled(isLoading)
                 Button("Next") {
                     checkForLogin()
                     // replace button with spinner
@@ -119,7 +128,9 @@ struct ApiView: View {
     }
     
     func checkForLogin() {
+        isLoading = true
         Task {
+            defer { isLoading = false }
             do {
                 try await ViewModel.shared.spotifyLyricProvider.generateAccessToken()
                 isShowingDetailView = true

@@ -11,22 +11,26 @@ import AppKit
 class SpotifyPlayer: @MainActor Player {
     var spotifyScript: SpotifyApplication? = SBApplication(bundleIdentifier: "com.spotify.client")
     var trackID: String? {
-        spotifyScript?.currentTrack?.spotifyUrl?.spotifyProcessedUrl()
+        guard isRunning else { return nil }
+        return spotifyScript?.currentTrack?.spotifyUrl?.spotifyProcessedUrl()
     }
     
     var albumName: String? {
-        spotifyScript?.currentTrack?.album
+        guard isRunning else { return nil }
+        return spotifyScript?.currentTrack?.album
     }
     var artistName: String? {
-        spotifyScript?.currentTrack?.artist
+        guard isRunning else { return nil }
+        return spotifyScript?.currentTrack?.artist
     }
     var trackName: String? {
-        spotifyScript?.currentTrack?.name
+        guard isRunning else { return nil }
+        return spotifyScript?.currentTrack?.name
     }
     
     @MainActor
     var currentTime: TimeInterval? {
-        guard let playerPosition = spotifyScript?.playerPosition else {
+        guard isRunning, let playerPosition = spotifyScript?.playerPosition else {
             return nil
         }
         let viewmodel = ViewModel.shared
@@ -34,7 +38,8 @@ class SpotifyPlayer: @MainActor Player {
     }
     
     var duration: Int? {
-        spotifyScript?.currentTrack?.duration
+        guard isRunning else { return nil }
+        return spotifyScript?.currentTrack?.duration
     }
     var isRunning: Bool {
         if NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client").first != nil {
@@ -44,14 +49,15 @@ class SpotifyPlayer: @MainActor Player {
         }
     }
     var isPlaying: Bool {
-        spotifyScript?.playerState == .playing
+        guard isRunning else { return false }
+        return spotifyScript?.playerState == .playing
     }
     var isAuthorized: Bool {
         guard isRunning else {
             return false
         }
 //        print("Raw value player state \(String(describing: spotifyScript?.playerState?.rawValue))")
-        if spotifyScript?.playerState?.rawValue == 0 {
+        guard let raw = spotifyScript?.playerState?.rawValue, raw != 0 else {
             return false
         }
         return true
@@ -68,36 +74,42 @@ class SpotifyPlayer: @MainActor Player {
     }
     
     var volume: Int {
-        spotifyScript?.soundVolume ?? 0
+        guard isRunning else { return 0 }
+        return spotifyScript?.soundVolume ?? 0
     }
     
     func decreaseVolume() {
-        guard let soundVolume = spotifyScript?.soundVolume else {
+        guard isRunning, let soundVolume = spotifyScript?.soundVolume else {
             return
         }
         spotifyScript?.setSoundVolume?(soundVolume-5)
     }
     func increaseVolume() {
-        guard let soundVolume = spotifyScript?.soundVolume else {
+        guard isRunning, let soundVolume = spotifyScript?.soundVolume else {
             return
         }
         spotifyScript?.setSoundVolume?(soundVolume+5)
     }
     func setVolume(to newVolume: Double) {
+        guard isRunning else { return }
         spotifyScript?.setSoundVolume?(Int(newVolume))
     }
     func togglePlayback() {
+        guard isRunning else { return }
         spotifyScript?.playpause?()
     }
     func rewind() {
+        guard isRunning else { return }
         spotifyScript?.previousTrack?()
     }
     func forward() {
+        guard isRunning else { return }
         spotifyScript?.nextTrack?()
     }
     
     var artworkImage: NSImage? {
         get async {
+            guard isRunning else { return nil }
             guard let artworkUrlString = spotifyScript?.currentTrack?.artworkUrl, let artworkUrl = URL(string: artworkUrlString) else {
                 print("\(#function) missing artworlUrl")
                 return nil

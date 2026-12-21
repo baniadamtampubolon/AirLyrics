@@ -499,26 +499,23 @@ struct MenubarWindowView: View {
                  .disabled(!viewmodel.userDefaultStorage.hasOnboarded)
             if viewmodel.spotifyConnectDelay {
                  Text("Offset is \(viewmodel.userDefaultStorage.spotifyConnectDelayCount) ms")
-//                 if viewmodel.userDefaultStorage.spotifyConnectDelayCount != 3000 {
-//                     Button("Increase Offset to \(viewmodel.userDefaultStorage.spotifyConnectDelayCount+100)") {
-//                         viewmodel.userDefaultStorage.spotifyConnectDelayCount = viewmodel.userDefaultStorage.spotifyConnectDelayCount + 100
-//                     }
-//                 }
-//                if viewmodel.userDefaultStorage.spotifyConnectDelayCount != 300 {
-//                     Button("Decrease Offset to \(viewmodel.userDefaultStorage.spotifyConnectDelayCount-100)") {
-//                         viewmodel.userDefaultStorage.spotifyConnectDelayCount = viewmodel.userDefaultStorage.spotifyConnectDelayCount - 100
-//                     }
-//                 }
              }
-            Toggle("AirPlay Audio Delay", isOn: $viewmodel.airplayDelay)
-                .disabled(!viewmodel.userDefaultStorage.hasOnboarded)
-            Divider()
         }
+        Toggle("AirPlay Audio Delay", isOn: $viewmodel.airplayDelay)
+            .disabled(!viewmodel.userDefaultStorage.hasOnboarded)
+        Divider()
     }
     
     @ViewBuilder
     var otherOptions: some View {
         @Bindable var viewmodel = viewmodel
+        Picker("Music Player", selection: $viewmodel.playerSelectionMode) {
+            ForEach(PlayerSelectionMode.allCases) { mode in
+                Text(mode.description).tag(mode)
+            }
+        }
+        Text("Active Player: \(viewmodel.currentPlayer.description)")
+        Divider()
         Toggle("Show Song Details in Menubar", isOn: $viewmodel.userDefaultStorage.showSongDetailsInMenubar)
         Divider()
         streamingDelayView

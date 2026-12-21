@@ -24,6 +24,7 @@ class TouchBarController: NSObject, NSTouchBarDelegate {
     var systemTouchBar: NSTouchBar?
     var modalLyricButton: NSButton?
     var isPresentingModal = false
+    private var pendingLyricText: String?
     
     // Private APIs
     typealias DFRSystemModalShowsCloseBoxWhenFrontMostFunc = @convention(c) (Bool) -> Void
@@ -117,7 +118,8 @@ class TouchBarController: NSObject, NSTouchBarDelegate {
             let item = NSCustomTouchBarItem(identifier: identifier)
             
             DispatchQueue.main.async {
-                let button = NSButton(title: "🎵 Lyric Fever", target: self, action: #selector(self.modalButtonClicked))
+                let initialTitle = (self.pendingLyricText != nil && !self.pendingLyricText!.isEmpty) ? self.pendingLyricText! : "🎵 Air Lyrics"
+                let button = NSButton(title: initialTitle, target: self, action: #selector(self.modalButtonClicked))
                 button.bezelStyle = .rounded
                 // Hilangkan background agar terlihat lebih natural seperti teks berjalan
                 button.isBordered = false
@@ -138,17 +140,19 @@ class TouchBarController: NSObject, NSTouchBarDelegate {
     }
     
     func updateLyric(text: String?) {
-        let displayText = (text != nil && !text!.isEmpty) ? text! : "Lyric Fever"
+        let hasContent = (text != nil && !text!.isEmpty)
+        let displayText = hasContent ? text! : "Air Lyrics"
+        self.pendingLyricText = displayText
         
-        // Update teks di modal (layar penuh Touch Bar)
+        // Update teks di modal (layar penuh Touch Bar) tanpa re-toggle jika sudah tampil
         self.modalLyricButton?.title = displayText
         
         // Tampilkan layar penuh secara otomatis jika ada lirik dan belum tampil
-        if text != nil && !text!.isEmpty && !isPresentingModal {
+        if hasContent && !isPresentingModal {
             toggleModalTouchBar()
         } 
         // Sembunyikan otomatis jika lirik kosong/musik berhenti
-        else if (text == nil || text!.isEmpty) && isPresentingModal {
+        else if !hasContent && isPresentingModal {
             toggleModalTouchBar()
         }
     }

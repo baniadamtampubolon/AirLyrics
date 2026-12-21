@@ -59,9 +59,11 @@ class UserDefaultStorage {
     @ObservationIgnored var cookie: String
     
     #if os(macOS)
-    // False: Spotify, True: Apple Music
+    // False: Spotify, True: Apple Music (last active concrete player)
     @ObservableUserDefault(.init(key: "spotifyOrAppleMusic", defaultValue: false, store: .standard))
     @ObservationIgnored var spotifyOrAppleMusic: Bool
+    @ObservableUserDefault(.init(key: "playerSelectionMode", defaultValue: 0, store: .standard))
+    @ObservationIgnored var playerSelectionMode: Int
     @ObservableUserDefault(.init(key: "latestUpdateWindowShown", defaultValue: 0, store: .standard))
     @ObservationIgnored var latestUpdateWindowShown: Int
     #endif

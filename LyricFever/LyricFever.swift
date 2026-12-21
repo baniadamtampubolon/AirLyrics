@@ -39,22 +39,30 @@ struct LyricFever: App {
             MenubarLabelView()
                 .environment(viewmodel)
             .task(id: viewmodel.currentlyPlaying) {
-                if viewmodel.currentPlayer == .appleMusic {
-                    print("Ignoring currentlyPlaying task because Apple Music album art workaround is active. Apple please fix AppleScript support on Apple Music pleaasee.")
-                    return
-                }
                 if viewmodel.currentlyPlaying == nil {
                     print("Incorrect task fired. Ignored on nil currentlyPlaying value")
                     return
                 }
-                print("Artwork Fetch Service:Fetching new artwork image for currentlyPlaying change")
+                print("Artwork Fetch Service: Fetching new artwork image for currentlyPlaying change")
+                if viewmodel.currentPlayer == .appleMusic, let existingArtwork = viewmodel.artworkImage {
+                    viewmodel.applyAppleMusicArtworkBackground(existingArtwork)
+                    return
+                }
                 if let artworkImage = await viewmodel.currentPlayerInstance.artworkImage {
                     print("Artwork Fetch Service: Fetched from player")
                     viewmodel.artworkImage = artworkImage
+                    if viewmodel.currentPlayer == .appleMusic {
+                        viewmodel.applyAppleMusicArtworkBackground(artworkImage)
+                    }
                 } else if let artistName = viewmodel.currentlyPlayingArtist, let currentAlbumName = viewmodel.currentAlbumName {
                     if let mbid = await MusicBrainzArtworkService.findMbid(albumName: currentAlbumName, artistName: artistName) {
                         print("Artwork Fetch Service: MusicBrainz Success")
-                        viewmodel.artworkImage = await MusicBrainzArtworkService.artworkImage(for: mbid)
+                        if let mbImage = await MusicBrainzArtworkService.artworkImage(for: mbid) {
+                            viewmodel.artworkImage = mbImage
+                            if viewmodel.currentPlayer == .appleMusic {
+                                viewmodel.applyAppleMusicArtworkBackground(mbImage)
+                            }
+                        }
                     }
                 } else {
                     print("Artwork Fetch Service: couldn't grab mbid image nor player image")
@@ -133,9 +141,8 @@ struct LyricFever: App {
                     viewmodel.translatedLyric = []
                 }
             }
-            .onChange(of: viewmodel.currentPlayer) {
-                print("Setting hasOnboarded to false due to player change")
-                viewmodel.userDefaultStorage.hasOnboarded = false
+            .onChange(of: viewmodel.userDefaultStorage.playerSelectionMode) {
+                viewmodel.handlePlayerModeChange()
             }
             .onChange(of: viewmodel.fullscreen) {
                 if viewmodel.fullscreen {

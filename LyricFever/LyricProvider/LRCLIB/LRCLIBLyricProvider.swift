@@ -19,23 +19,110 @@ class LRCLIBLyricProvider: LyricProvider {
         LRCLIBUserAgentSession = URLSession(configuration: LRCLIBUserAgentConfig)
     }
     
+    @MainActor
     func fetchNetworkLyrics(trackName: String, trackID: String, currentlyPlayingArtist: String?, currentAlbumName: String?) async throws -> NetworkFetchReturn {
-        guard let currentlyPlayingArtist, let currentAlbumName else {
-            print("artist or album missing")
+        guard let currentlyPlayingArtist, !currentlyPlayingArtist.isEmpty else {
+            print("LRCLIB: artist missing")
             return NetworkFetchReturn(lyrics: [], colorData: nil)
         }
-        guard let url = makeComponents(path: "/api/get", items: [
-            URLQueryItem(name: "artist_name", value: currentlyPlayingArtist),
-            URLQueryItem(name: "track_name", value: trackName),
-            URLQueryItem(name: "album_name", value: currentAlbumName)
-        ]).url else {
-            return NetworkFetchReturn(lyrics: [], colorData: nil)
+
+        let durationSeconds = ViewModel.shared.duration / 1000
+
+        // Tier 1: exact /api/get with duration
+        try Task.checkCancellation()
+        if let exactLyrics = try await fetchExactLyrics(
+            artist: currentlyPlayingArtist,
+            track: trackName,
+            album: currentAlbumName,
+            durationSeconds: durationSeconds
+        ), !exactLyrics.isEmpty {
+            return NetworkFetchReturn(lyrics: exactLyrics, colorData: nil)
+        }
+
+        // Tier 2: cleaned track & album metadata with duration
+        try Task.checkCancellation()
+        let cleanedTrack = LyricMetadataNormalizer.cleanTrackName(trackName)
+        let cleanedAlbum = currentAlbumName.map(LyricMetadataNormalizer.cleanAlbumName)
+        if cleanedTrack != trackName || cleanedAlbum != currentAlbumName {
+            if let cleanedLyrics = try await fetchExactLyrics(
+                artist: currentlyPlayingArtist,
+                track: cleanedTrack,
+                album: cleanedAlbum,
+                durationSeconds: durationSeconds
+            ), !cleanedLyrics.isEmpty {
+                return NetworkFetchReturn(lyrics: cleanedLyrics, colorData: nil)
+            }
+        }
+
+        // Tier 3: /api/search fallback matching synced lyrics and closest duration
+        try Task.checkCancellation()
+        if let searchedLyrics = try await searchSyncedMatch(
+            artist: currentlyPlayingArtist,
+            track: cleanedTrack,
+            durationSeconds: durationSeconds
+        ), !searchedLyrics.isEmpty {
+            return NetworkFetchReturn(lyrics: searchedLyrics, colorData: nil)
+        }
+
+        return NetworkFetchReturn(lyrics: [], colorData: nil)
+    }
+
+    @MainActor
+    private func fetchExactLyrics(artist: String, track: String, album: String?, durationSeconds: Int) async throws -> [LyricLine]? {
+        var items = [
+            URLQueryItem(name: "artist_name", value: artist),
+            URLQueryItem(name: "track_name", value: track)
+        ]
+        if let album, !album.isEmpty {
+            items.append(URLQueryItem(name: "album_name", value: album))
+        }
+        if durationSeconds > 0 {
+            items.append(URLQueryItem(name: "duration", value: String(durationSeconds)))
+        }
+        guard let url = makeComponents(path: "/api/get", items: items).url else {
+            return nil
         }
         print("LRCLIB /api/get: \(url.absoluteString)")
         let req = URLRequest(url: url)
-        let urlResponseAndData = try await LRCLIBUserAgentSession.data(for: req)
-        let lrcLyrics = try JSONDecoder().decode(LRCLIBLyrics.self, from: urlResponseAndData.0)
-        return NetworkFetchReturn(lyrics: lrcLyrics.lyrics, colorData: nil)
+        let (data, response) = try await LRCLIBUserAgentSession.data(for: req)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            return nil
+        }
+        guard let lrcLyrics = try? JSONDecoder().decode(LRCLIBLyrics.self, from: data) else {
+            return nil
+        }
+        return lrcLyrics.lyrics
+    }
+
+    @MainActor
+    private func searchSyncedMatch(artist: String, track: String, durationSeconds: Int) async throws -> [LyricLine]? {
+        guard let url = makeComponents(path: "/api/search", items: [
+            URLQueryItem(name: "track_name", value: track),
+            URLQueryItem(name: "artist_name", value: artist)
+        ]).url else {
+            return nil
+        }
+        print("LRCLIB /api/search fallback: \(url.absoluteString)")
+        let (data, response) = try await LRCLIBUserAgentSession.data(for: URLRequest(url: url))
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            return nil
+        }
+        guard let decoded = try? JSONDecoder().decode(PluralLRCLIBLyrics.self, from: data) else {
+            return nil
+        }
+        let syncedEntries = decoded.lyrics.filter { !$0.lyrics.isEmpty }
+        guard !syncedEntries.isEmpty else {
+            return nil
+        }
+        if durationSeconds > 0 {
+            let targetDuration = Double(durationSeconds)
+            if let bestDurationMatch = syncedEntries
+                .filter({ abs($0.duration - targetDuration) <= 8 })
+                .min(by: { abs($0.duration - targetDuration) < abs($1.duration - targetDuration) }) {
+                return bestDurationMatch.lyrics
+            }
+        }
+        return syncedEntries.first?.lyrics
     }
     
     func fetchNetworkLyrics2(trackName: String, trackID: String, currentlyPlayingArtist: String?, currentAlbumName: String?) async throws -> NetworkFetchReturn {

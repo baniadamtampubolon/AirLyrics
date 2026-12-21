@@ -17,6 +17,10 @@ struct NetworkFetchReturn {
             return self
         }
         
+        guard duration > 0 else {
+            return NetworkFetchReturn(lyrics: filtered, colorData: colorData)
+        }
+        
         let nowPlayingLine = LyricLine(startTime: Double(duration + 5000), words: "Now Playing: \(songName)")
         return NetworkFetchReturn(lyrics: filtered + [nowPlayingLine], colorData: colorData)
     }

@@ -37,11 +37,40 @@ enum MainSettingsError: Error, Identifiable, CaseIterable {
     }
 }
 
+private enum PlayerAuthStatus {
+    case authorized
+    case notRunning
+    case permissionDenied
+
+    var label: String {
+        switch self {
+        case .authorized:
+            return "Authorized"
+        case .notRunning:
+            return "Not Running"
+        case .permissionDenied:
+            return "Permission Needed"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .authorized:
+            return .green
+        case .notRunning:
+            return .secondary
+        case .permissionDenied:
+            return .orange
+        }
+    }
+}
+
 struct MainSettingsView: View {
     @Environment(ViewModel.self) var viewModel
     @State var permissionDenied: Bool = false
-    @State var error: MainSettingsError = .openSpotify
-    @AppStorage("spotifyOrAppleMusic") var spotifyOrAppleMusic: Bool = false
+    @State var error: MainSettingsError = .authorized
+    @State private var spotifyStatus: PlayerAuthStatus = .notRunning
+    @State private var appleMusicStatus: PlayerAuthStatus = .notRunning
     
     @ViewBuilder
     var permissionDeniedView: some View {
@@ -60,58 +89,116 @@ struct MainSettingsView: View {
     var onboardView: some View {
         Image("hi")
             .resizable()
-            .frame(width: 150, height: 150, alignment: .center)
+            .frame(width: 130, height: 130, alignment: .center)
                     
-        Text("Welcome to Lyric Fever! 🎉")
+        Text("Welcome to Air Lyrics! 🎉")
             .font(.largeTitle)
                     
-        Text("Please pick between Spotify and Apple Music")
-            .font(.title)
+        Text("Use Spotify, Apple Music, or switch automatically")
+            .font(.title3)
+            .foregroundStyle(.secondary)
     }
-    
+
+    private var canProceed: Bool {
+        switch viewModel.playerSelectionMode {
+        case .auto:
+            return spotifyStatus == .authorized || appleMusicStatus == .authorized
+        case .spotify:
+            return spotifyStatus == .authorized
+        case .appleMusic:
+            return appleMusicStatus == .authorized
+        }
+    }
+
     @ViewBuilder
-    var permissionsOrNextButton: some View {
-        if error == .authorized {
-            NavigationLink("Next", destination: ApiView())
-                .font(.headline)
-                .controlSize(.large)
-                .buttonStyle(.borderedProminent)
-        } else {
-            HStack {
-                Button("Give Spotify Permissions") {
-                    if !viewModel.spotifyPlayer.isRunning {
-                        print("Spotify not running")
-                        error = .openSpotify
-                    } else if !viewModel.spotifyPlayer.isAuthorized {
-                        error = .openSpotify
-                        permissionDenied = true
-                    } else {
-                        permissionDenied = false
-                        error = .authorized
-                    }
-                }
-                .disabled(viewModel.currentPlayer == .appleMusic)
-                
-                Button("Give Apple Music Permissions") {
-                    if !viewModel.appleMusicPlayer.isRunning {
-                        error = .openAppleMusic
-                    } else if !viewModel.appleMusicPlayer.isAuthorized {
-                        error = .openAppleMusic
-                        permissionDenied = true
-                    } else {
-                        permissionDenied = false
-                        error = .authorized
-                    }
-                }
-                .disabled(viewModel.currentPlayer == .spotify)
+    private func permissionRow(
+        title: String,
+        imageName: String,
+        status: PlayerAuthStatus,
+        action: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 12) {
+            Image(imageName)
+                .resizable()
+                .frame(width: 34, height: 34)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.headline)
+                Text(status.label)
+                    .font(.caption)
+                    .foregroundStyle(status.color)
             }
+            Spacer()
+            Button(status == .authorized ? "Granted" : "Grant Permission") {
+                action()
+            }
+            .buttonStyle(.bordered)
+            .disabled(status == .authorized)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func refreshStatuses() {
+        if !viewModel.spotifyPlayer.isRunning {
+            spotifyStatus = .notRunning
+        } else if !viewModel.spotifyPlayer.isAuthorized {
+            spotifyStatus = .permissionDenied
+        } else {
+            spotifyStatus = .authorized
+        }
+
+        if !viewModel.appleMusicPlayer.isRunning {
+            appleMusicStatus = .notRunning
+        } else if !viewModel.appleMusicPlayer.isAuthorized {
+            appleMusicStatus = .permissionDenied
+        } else {
+            appleMusicStatus = .authorized
+        }
+
+        if canProceed {
+            permissionDenied = false
+            error = .authorized
+        }
+    }
+
+    private func requestSpotifyPermission() {
+        if !viewModel.spotifyPlayer.isRunning {
+            spotifyStatus = .notRunning
+            permissionDenied = false
+            error = .openSpotify
+        } else if !viewModel.spotifyPlayer.isAuthorized {
+            spotifyStatus = .permissionDenied
+            permissionDenied = true
+            error = .missingAuthorization
+        } else {
+            spotifyStatus = .authorized
+            permissionDenied = false
+            error = .authorized
+        }
+    }
+
+    private func requestAppleMusicPermission() {
+        if !viewModel.appleMusicPlayer.isRunning {
+            appleMusicStatus = .notRunning
+            permissionDenied = false
+            error = .openAppleMusic
+        } else if !viewModel.appleMusicPlayer.isAuthorized {
+            appleMusicStatus = .permissionDenied
+            permissionDenied = true
+            error = .missingAuthorization
+        } else {
+            appleMusicStatus = .authorized
+            permissionDenied = false
+            error = .authorized
         }
     }
     
     var body: some View {
         @Bindable var viewmodel = viewModel
         NavigationStack {
-            VStack(alignment: .center, spacing: 20) {
+            VStack(alignment: .center, spacing: 14) {
                 Group {
                     if permissionDenied {
                         permissionDeniedView
@@ -120,30 +207,39 @@ struct MainSettingsView: View {
                     }
                 }
                 .transition(.fade)
-                
-                Picker("", selection: $spotifyOrAppleMusic) {
-                    VStack {
-                        Image("spotify")
-                            .resizable()
-                            .frame(width: 70.0, height: 70.0)
-                        Text("Spotify")
-                    }.tag(false)
-                    VStack {
-                        Image("music")
-                            .resizable()
-                            .frame(width: 70.0, height: 70.0)
-                        Text("Apple Music")
-                    }.tag(true)
+
+                Picker("Player Mode", selection: $viewmodel.playerSelectionMode) {
+                    ForEach(PlayerSelectionMode.allCases) { mode in
+                        Text(mode.description).tag(mode)
+                    }
                 }
-                .font(.title2)
+                .pickerStyle(.segmented)
                 .frame(width: 500)
-                .pickerStyle(.radioGroup)
-                .horizontalRadioGroupLayout()
+
+                VStack(spacing: 8) {
+                    permissionRow(
+                        title: "Spotify",
+                        imageName: "spotify",
+                        status: spotifyStatus,
+                        action: requestSpotifyPermission
+                    )
+                    permissionRow(
+                        title: "Apple Music",
+                        imageName: "music",
+                        status: appleMusicStatus,
+                        action: requestAppleMusicPermission
+                    )
+                }
+                .frame(width: 500)
                             
                 Text(error.description)
                     .transition(.opacity)
-                            
-                permissionsOrNextButton
+
+                NavigationLink("Next", destination: ApiView())
+                    .font(.headline)
+                    .controlSize(.large)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canProceed)
                     .frame(height: 40)
                 
                 VStack {
@@ -153,19 +249,20 @@ struct MainSettingsView: View {
                 }
                     .multilineTextAlignment(.center)
                     .font(.callout)
-                    .padding(.top, 10)
+                    .padding(.top, 4)
                     .frame(alignment: .bottom)
             }
+            .padding(.vertical, 10)
             .animation(.bouncy, value: permissionDenied)
             .animation(.bouncy, value: error)
-            .onChange(of: viewModel.currentPlayer) {
-                print("Updating permission booleans based on media player change")
-                switch viewModel.currentPlayer {
-                case .appleMusic:
-                        error = .openAppleMusic
-                case .spotify:
-                        error = .openSpotify
-                }
+            .onAppear {
+                refreshStatuses()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                refreshStatuses()
+            }
+            .onChange(of: viewModel.playerSelectionMode) {
+                refreshStatuses()
             }
         }
     }
