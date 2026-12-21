@@ -17,8 +17,6 @@ Air Lyrics transforms your MacBook's Touch Bar into a persistent, edge-to-edge l
 
 The Best Lyrics Experience for Spotify & Apple Music on macOS. It Just Works.
 
-The Best Lyrics Experience for Spotify & Apple Music on macOS. It Just Works.
-
 ## Installation
 
 ### Manual
